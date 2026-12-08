@@ -6,11 +6,11 @@ package com.metaverse.workflow.dashboard;
  *   POST /dashboard/ai/chart   body: { "query": "...", "context": { ...field names and allowed values... } }
  *   -> WorkflowResponse { status: 200, message: "AI chart spec", data: <ChartSpec> }
  *
- * The OpenAI key stays on the server (env var OPENAI_API_KEY); the browser never sees it.
+ * The OpenAI key stays on the server (property openai.api-key); the browser never sees it.
  * The model only receives the question and the field names/values, never program records, and only returns a
  * chart spec. The Angular app validates the spec and aggregates its own data (see ai-chart.models.ts).
  *
- * Setup:
+ * Setup (application.properties maps these env vars to openai.api-key / openai.model):
  *   export OPENAI_API_KEY=sk-...           (required)
  *   export OPENAI_MODEL=gpt-4o-mini        (optional; any model that supports Structured Outputs)
  * Uses only the JDK HttpClient and Jackson (already on a Spring Boot classpath), so no new dependencies.
@@ -24,6 +24,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.metaverse.workflow.common.response.WorkflowResponse;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -76,9 +77,14 @@ public class DashboardAiController {
     private final ObjectMapper mapper = new ObjectMapper();
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
+    @Value("${openai.api-key:}")
+    private String apiKey;
+
+    @Value("${openai.model:gpt-4o-mini}")
+    private String model;
+
     @PostMapping("/chart")
     public ResponseEntity<WorkflowResponse> chart(@RequestBody Map<String, Object> body) {
-        String apiKey = System.getenv("OPENAI_API_KEY");
         if (apiKey == null || apiKey.isBlank()) {
             return error(HttpStatus.SERVICE_UNAVAILABLE, "AI is not configured on the server (OPENAI_API_KEY is missing).");
         }
@@ -92,7 +98,7 @@ public class DashboardAiController {
             if (context.length() > MAX_CONTEXT_CHARS) return error(HttpStatus.BAD_REQUEST, "Too much context data for the AI request.");
 
             ObjectNode request = mapper.createObjectNode();
-            request.put("model", envOr("OPENAI_MODEL", "gpt-4o-mini"));
+            request.put("model", model);
             request.put("temperature", 0);
             ArrayNode messages = request.putArray("messages");
             messages.addObject().put("role", "system").put("content", SYSTEM_PROMPT);
@@ -178,11 +184,6 @@ public class DashboardAiController {
 
     private void nullableString(ObjectNode props, String name) {
         props.putObject(name).putArray("type").add("string").add("null");
-    }
-
-    private static String envOr(String name, String fallback) {
-        String v = System.getenv(name);
-        return v == null || v.isBlank() ? fallback : v;
     }
 
     private static ResponseEntity<WorkflowResponse> error(HttpStatus status, String message) {
