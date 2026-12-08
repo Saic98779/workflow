@@ -7,6 +7,15 @@ IMAGE="${1:?usage: deploy.sh <image:tag>}"
 CONTAINER=workflow
 PORT=8082
 FILES_DIR=/home/metaverseedu/public_html/workflowfiles
+# Server-only secrets (e.g. OPENAI_API_KEY=sk-...), one KEY=value per line. Never committed.
+ENV_FILE="$HOME/workflow.env"
+
+ENV_ARGS=()
+if [ -f "$ENV_FILE" ]; then
+  ENV_ARGS=(--env-file "$ENV_FILE")
+else
+  echo "WARNING: $ENV_FILE not found; starting without server secrets (AI features will be disabled)."
+fi
 
 mkdir -p "$FILES_DIR" 2>/dev/null || sudo mkdir -p "$FILES_DIR"
 
@@ -21,6 +30,7 @@ docker run -d \
   --user "$RUN_AS" \
   -p "$PORT:8082" \
   -v "$FILES_DIR:$FILES_DIR" \
+  "${ENV_ARGS[@]}" \
   "$IMAGE"
 
 echo "Waiting for $CONTAINER to start..."
