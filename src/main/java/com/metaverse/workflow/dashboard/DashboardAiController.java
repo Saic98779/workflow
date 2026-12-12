@@ -13,6 +13,10 @@ package com.metaverse.workflow.dashboard;
  * Setup (application.properties maps these env vars to openai.api-key / openai.model):
  *   export OPENAI_API_KEY=sk-...           (required)
  *   export OPENAI_MODEL=gpt-4o-mini        (optional; any model that supports Structured Outputs)
+ *
+ *   POST /dashboard/ai/speech  body: { "text": "..." }  -> audio/mpeg (the answer read aloud)
+ * Uses OpenAI text-to-speech with a natural female voice, so the browser never needs the key either.
+ * Optional: OPENAI_TTS_MODEL (default gpt-4o-mini-tts), OPENAI_TTS_VOICE (default coral; also nova, shimmer, sage).
  * Uses only the JDK HttpClient and Jackson (already on a Spring Boot classpath), so no new dependencies.
  * Keep this endpoint behind the same authentication as the other /dashboard endpoints.
  */
@@ -26,6 +30,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -48,6 +53,14 @@ public class DashboardAiController {
     private static final String OPENAI_URL = "https://api.openai.com/v1/chat/completions";
     private static final int MAX_QUERY_CHARS = 500;
     private static final int MAX_CONTEXT_CHARS = 120_000;
+    private static final String OPENAI_SPEECH_URL = "https://api.openai.com/v1/audio/speech";
+    private static final int MAX_SPEECH_CHARS = 4000;
+    private static final String SPEECH_INSTRUCTIONS = """
+        Voice: a warm, confident woman presenting a government programme review, with a light Indian English accent.
+        Tone: professional, clear and engaging, like a news anchor briefing senior officials; never flat or robotic.
+        Pacing: measured, with natural pauses between sentences; slow down slightly for numbers and agency names.
+        Pronunciation: read "crore" and "lakh" the Indian way; read percentages and rupee amounts in full.
+        """;
 
     private static final String SYSTEM_PROMPT = """
         You turn a user's question about the RAMP (MSME programs) dashboard into a chart specification.
@@ -82,6 +95,52 @@ public class DashboardAiController {
 
     @Value("${openai.model:gpt-4o-mini}")
     private String model;
+
+    @Value("${openai.tts-model:gpt-4o-mini-tts}")
+    private String speechModel;
+
+    @Value("${openai.tts-voice:coral}")
+    private String speechVoice;
+
+    @PostMapping("/speech")
+    public ResponseEntity<?> speech(@RequestBody Map<String, Object> body) {
+        if (apiKey == null || apiKey.isBlank()) {
+            return error(HttpStatus.SERVICE_UNAVAILABLE, "AI is not configured on the server (OPENAI_API_KEY is missing).");
+        }
+        Object rawText = body == null ? null : body.get("text");
+        String text = rawText == null ? "" : rawText.toString().trim();
+        if (text.isEmpty()) return error(HttpStatus.BAD_REQUEST, "Nothing to read aloud.");
+        if (text.length() > MAX_SPEECH_CHARS) text = text.substring(0, MAX_SPEECH_CHARS);
+
+        try {
+            ObjectNode request = mapper.createObjectNode();
+            request.put("model", speechModel);
+            request.put("voice", speechVoice);
+            request.put("input", text);
+            request.put("instructions", SPEECH_INSTRUCTIONS);
+            request.put("response_format", "mp3");
+
+            HttpRequest httpRequest = HttpRequest.newBuilder(URI.create(OPENAI_SPEECH_URL))
+                .timeout(Duration.ofSeconds(60))
+                .header("Authorization", "Bearer " + apiKey)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(request)))
+                .build();
+            HttpResponse<byte[]> response = http.send(httpRequest, HttpResponse.BodyHandlers.ofByteArray());
+
+            if (response.statusCode() != 200) {
+                log.warn("OpenAI speech returned {}: {}", response.statusCode(), new String(response.body()));
+                return error(HttpStatus.BAD_GATEWAY, "The voice service returned an error (" + response.statusCode() + ").");
+            }
+            return ResponseEntity.ok().contentType(MediaType.parseMediaType("audio/mpeg")).body(response.body());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return error(HttpStatus.GATEWAY_TIMEOUT, "The voice request was interrupted.");
+        } catch (Exception e) {
+            log.error("AI speech request failed", e);
+            return error(HttpStatus.BAD_GATEWAY, "Could not reach the voice service.");
+        }
+    }
 
     @PostMapping("/chart")
     public ResponseEntity<WorkflowResponse> chart(@RequestBody Map<String, Object> body) {
