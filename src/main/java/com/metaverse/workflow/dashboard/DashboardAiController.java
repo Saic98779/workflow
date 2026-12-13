@@ -16,6 +16,8 @@ package com.metaverse.workflow.dashboard;
  *
  *   POST /dashboard/ai/speech  body: { "text": "..." }  -> audio/mpeg (the answer read aloud)
  * Uses OpenAI text-to-speech with a natural female voice, so the browser never needs the key either.
+ * The browser sends the narration in sentence chunks; generated audio is cached in memory (LRU) so a repeated
+ * answer, from any user, plays without another OpenAI call.
  * Optional: OPENAI_TTS_MODEL (default gpt-4o-mini-tts), OPENAI_TTS_VOICE (default coral; also nova, shimmer, sage).
  * Uses only the JDK HttpClient and Jackson (already on a Spring Boot classpath), so no new dependencies.
  * Keep this endpoint behind the same authentication as the other /dashboard endpoints.
@@ -42,6 +44,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -55,6 +58,7 @@ public class DashboardAiController {
     private static final int MAX_CONTEXT_CHARS = 120_000;
     private static final String OPENAI_SPEECH_URL = "https://api.openai.com/v1/audio/speech";
     private static final int MAX_SPEECH_CHARS = 4000;
+    private static final int SPEECH_CACHE_ENTRIES = 300;
     private static final String SPEECH_INSTRUCTIONS = """
         Voice: a warm, confident woman presenting a government programme review, with a light Indian English accent.
         Tone: professional, clear and engaging, like a news anchor briefing senior officials; never flat or robotic.
@@ -90,6 +94,14 @@ public class DashboardAiController {
     private final ObjectMapper mapper = new ObjectMapper();
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
+    /** Generated speech by model, voice and text; least recently used entries are dropped first. */
+    private final Map<String, byte[]> speechCache = new LinkedHashMap<>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) {
+            return size() > SPEECH_CACHE_ENTRIES;
+        }
+    };
+
     @Value("${openai.api-key:}")
     private String apiKey;
 
@@ -112,6 +124,11 @@ public class DashboardAiController {
         if (text.isEmpty()) return error(HttpStatus.BAD_REQUEST, "Nothing to read aloud.");
         if (text.length() > MAX_SPEECH_CHARS) text = text.substring(0, MAX_SPEECH_CHARS);
 
+        String cacheKey = speechModel + '|' + speechVoice + '|' + text;
+        byte[] cached;
+        synchronized (speechCache) { cached = speechCache.get(cacheKey); }
+        if (cached != null) return audio(cached);
+
         try {
             ObjectNode request = mapper.createObjectNode();
             request.put("model", speechModel);
@@ -132,7 +149,8 @@ public class DashboardAiController {
                 log.warn("OpenAI speech returned {}: {}", response.statusCode(), new String(response.body()));
                 return error(HttpStatus.BAD_GATEWAY, "The voice service returned an error (" + response.statusCode() + ").");
             }
-            return ResponseEntity.ok().contentType(MediaType.parseMediaType("audio/mpeg")).body(response.body());
+            synchronized (speechCache) { speechCache.put(cacheKey, response.body()); }
+            return audio(response.body());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return error(HttpStatus.GATEWAY_TIMEOUT, "The voice request was interrupted.");
@@ -243,6 +261,10 @@ public class DashboardAiController {
 
     private void nullableString(ObjectNode props, String name) {
         props.putObject(name).putArray("type").add("string").add("null");
+    }
+
+    private static ResponseEntity<byte[]> audio(byte[] mp3) {
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType("audio/mpeg")).body(mp3);
     }
 
     private static ResponseEntity<WorkflowResponse> error(HttpStatus status, String message) {
