@@ -3,11 +3,11 @@ package com.metaverse.workflow.nontraining.service;
 import com.metaverse.workflow.ProgramMonitoring.service.SubActivityParticipantCountDTO;
 import com.metaverse.workflow.activity.repository.ActivityRepository;
 import com.metaverse.workflow.enums.BillRemarksStatus;
+import com.metaverse.workflow.expenditure.repository.BulkExpenditureTransactionRepository;
 import com.metaverse.workflow.expenditure.repository.ProgramExpenditureRepository;
 import com.metaverse.workflow.model.*;
-import com.metaverse.workflow.nontraining.dto.NonTrainingProgramDto;
-import com.metaverse.workflow.nontraining.dto.ProgressMonitoringDto;
-import com.metaverse.workflow.nontraining.dto.TrainingProgramDto;
+import com.metaverse.workflow.nontraining.dto.*;
+
 import com.metaverse.workflow.nontraining.repository.NonTrainingAchievementRepository;
 import com.metaverse.workflow.nontraining.repository.NonTrainingActivityRepository;
 import com.metaverse.workflow.nontrainingExpenditures.Dto.CorpusDebitFinancing;
@@ -27,6 +27,7 @@ public class ProgressMonitoringServiceImpl implements ProgressMonitoringService 
 
     private final NonTrainingProgramMapper nonTrainingProgramMapper;
     private final ProgramExpenditureRepository programExpenditureRepository;
+    private final BulkExpenditureTransactionRepository bulkExpenditureTransactionRepository;
     private final NonTrainingExpenditureRepository nonTrainingExpenditureRepository;
     private final NonTrainingTargetRepository nonTrainingTargetRepository;
     private final TrainingTargetRepository trainingTargetRepository;
@@ -740,6 +741,488 @@ public class ProgressMonitoringServiceImpl implements ProgressMonitoringService 
             this.activityName = activityName;
         }
     }
+    // -------------------------------------------------------------------------
+    //  Expenditure Summary (Training + Non-Training, agency-wise)
+    // -------------------------------------------------------------------------
+
+    @Override
+    public ExpenditureSummaryResponse getExpenditureSummary(Long agencyId) {
+        List<TrainingExpenditureRowDto> trainingRows = buildTrainingSummaryRows(agencyId);
+        List<NonTrainingExpenditureRowDto> nonTrainingRows = buildNonTrainingSummaryRows(agencyId);
+
+        long totalPhysTarget = 0L;
+        double totalFinTarget = 0.0;
+        long totalPhysAchievement = 0L;
+        double totalFinAchievement = 0.0;
+
+        for (TrainingExpenditureRowDto r : trainingRows) {
+            totalPhysTarget += r.getPhysicalTarget() != null ? r.getPhysicalTarget() : 0L;
+            totalFinTarget += r.getFinancialTarget() != null ? r.getFinancialTarget() : 0.0;
+            if (r.getPhysicalAchievement() != null && r.getPhysicalAchievement().getParticipantCount() != null)
+                totalPhysAchievement += r.getPhysicalAchievement().getParticipantCount();
+            if (r.getFinancialAchievement() != null && r.getFinancialAchievement().getSumOfAllThree() != null)
+                totalFinAchievement += r.getFinancialAchievement().getSumOfAllThree();
+        }
+        for (NonTrainingExpenditureRowDto r : nonTrainingRows) {
+            totalPhysTarget += r.getPhysicalTarget() != null ? r.getPhysicalTarget() : 0L;
+            totalFinTarget += r.getFinancialTarget() != null ? r.getFinancialTarget() : 0.0;
+            if (r.getPhysicalAchievement() != null && r.getPhysicalAchievement().getParticipantCount() != null)
+                totalPhysAchievement += r.getPhysicalAchievement().getParticipantCount();
+            if (r.getFinancialAchievement() != null && r.getFinancialAchievement().getSumOfAllThree() != null)
+                totalFinAchievement += r.getFinancialAchievement().getSumOfAllThree();
+        }
+
+        return ExpenditureSummaryResponse.builder()
+                .totalTarget(TotalTargetDto.builder()
+                        .physicalTarget(totalPhysTarget)
+                        .financialTarget(totalFinTarget)
+                        .build())
+                .totalAchievement(TotalAchievementDto.builder()
+                        .physicalAchievement(totalPhysAchievement)
+                        .financialAchievement(totalFinAchievement)
+                        .build())
+                .trainingExpenditure(trainingRows)
+                .nonTrainingExpenditure(nonTrainingRows)
+                .build();
+    }
+
+    private List<TrainingExpenditureRowDto> buildTrainingSummaryRows(Long agencyId) {
+        List<TrainingExpenditureRowDto> rows = new ArrayList<>();
+
+        Map<Long, String> activityNames = new HashMap<>();
+        Map<Long, String> subActivityNames = new HashMap<>();
+        Map<Long, Long> subActivityToAgency = new HashMap<>();
+        Map<Long, String> agencyNamesMap = new HashMap<>();
+
+        List<Activity> activities = (agencyId == -1)
+                ? activityRepository.findAllWithSubActivities()
+                : activityRepository.findByAgencyAgencyIdWithSubActivities(agencyId);
+
+        if (activities.isEmpty()) return rows;
+
+        for (Activity activity : activities) {
+            Long agId = activity.getAgency().getAgencyId();
+            String agName = activity.getAgency().getAgencyName();
+            for (SubActivity sb : activity.getSubActivities()) {
+                activityNames.put(sb.getSubActivityId(), activity.getActivityName());
+                subActivityNames.put(sb.getSubActivityId(), sb.getSubActivityName());
+                subActivityToAgency.put(sb.getSubActivityId(), agId);
+                agencyNamesMap.put(agId, agName);
+            }
+        }
+
+        Set<Long> subActivityIds = subActivityNames.keySet();
+        if (subActivityIds.isEmpty()) return rows;
+
+        // Physical targets
+        Map<Long, Long> physicalTargetMap = new HashMap<>();
+        Map<Long, Double> financialTargetMap = new HashMap<>();
+
+        List<TrainingTargets> allTargets = (agencyId == -1)
+                ? trainingTargetRepository.findBySubActivity_SubActivityIdIn(subActivityIds)
+                : trainingTargetRepository.findBySubActivity_SubActivityIdInAndAgency_AgencyId(subActivityIds, agencyId);
+
+        for (TrainingTargets t : allTargets) {
+            Long subActId = t.getSubActivity().getSubActivityId();
+            physicalTargetMap.merge(subActId,
+                    nz(t.getQ1Target()) + nz(t.getQ2Target()) + nz(t.getQ3Target()) + nz(t.getQ4Target()),
+                    Long::sum);
+            financialTargetMap.merge(subActId,
+                    nz(t.getQ1Budget()) + nz(t.getQ2Budget()) + nz(t.getQ3Budget()) + nz(t.getQ4Budget()),
+                    Double::sum);
+        }
+
+        // Program counts (distinct programs per sub-activity)
+        Map<Long, Long> programCountMap = new HashMap<>();
+        List<SubActivityParticipantCountDTO> programCounts = (agencyId == -1)
+                ? activityRepository.findProgramCountForAllAgencies()
+                : activityRepository.findProgramCountByAgencyId(agencyId);
+        for (SubActivityParticipantCountDTO dto : programCounts)
+            programCountMap.merge(dto.getSubActivityId(), (long) dto.getParticipantCount(), Long::sum);
+
+        // Participant counts (actual participants per sub-activity)
+        Map<Long, Long> participantCountMap = new HashMap<>();
+        List<SubActivityParticipantCountDTO> participantCounts = (agencyId == -1)
+                ? activityRepository.findParticipantCountForAllAgencies()
+                : activityRepository.findParticipantCountByAgencyId(agencyId);
+        for (SubActivityParticipantCountDTO dto : participantCounts)
+            participantCountMap.merge(dto.getSubActivityId(), (long) dto.getParticipantCount(), Long::sum);
+
+        // Financial achievement from ProgramExpenditure — aggregate query (no entity loading)
+        Map<Long, double[]> progFinData = new HashMap<>();
+        List<Object[]> progRows = (agencyId == -1)
+                ? programExpenditureRepository.sumBySubActivityIdsGroupedByStatus(subActivityIds)
+                : programExpenditureRepository.sumBySubActivityIdsAndAgencyGroupedByStatus(subActivityIds, agencyId);
+        applyStatusRows(progRows, progFinData);
+
+        // Financial achievement from BulkExpenditureTransaction — aggregate query (no entity loading)
+        Map<Long, double[]> bulkFinData = new HashMap<>();
+        List<Object[]> bulkRows = (agencyId == -1)
+                ? bulkExpenditureTransactionRepository.sumBySubActivityIdsGroupedByStatus(subActivityIds)
+                : bulkExpenditureTransactionRepository.sumBySubActivityIdsAndAgencyGroupedByStatus(subActivityIds, agencyId);
+        applyStatusRows(bulkRows, bulkFinData);
+
+        // Build rows
+        for (Long subActId : subActivityIds) {
+            Long agId = subActivityToAgency.get(subActId);
+            double[] prog = progFinData.getOrDefault(subActId, new double[3]);
+            double[] bulk = bulkFinData.getOrDefault(subActId, new double[3]);
+            double approved = prog[0] + bulk[0];
+            double rejected = prog[1] + bulk[1];
+            double needClar = prog[2] + bulk[2];
+
+            rows.add(TrainingExpenditureRowDto.builder()
+                    .agencyName(agencyNamesMap.get(agId))
+                    .activityName(activityNames.get(subActId))
+                    .subActivityName(subActivityNames.get(subActId))
+                    .physicalTarget(physicalTargetMap.getOrDefault(subActId, 0L))
+                    .physicalAchievement(PhysicalAchievementDto.builder()
+                            .programCount(programCountMap.getOrDefault(subActId, 0L))
+                            .participantCount(participantCountMap.getOrDefault(subActId, 0L))
+                            .build())
+                    .financialTarget(financialTargetMap.getOrDefault(subActId, 0.0))
+                    .financialAchievement(FinancialAchievementDto.builder()
+                            .approved(approved)
+                            .rejected(rejected)
+                            .needClarification(needClar)
+                            .sumOfAllThree(approved + rejected + needClar)
+                            .build())
+                    .build());
+        }
+        return rows;
+    }
+
+    // Sub-activity IDs that use NonTrainingResource expenditures (from switch-case)
+    private static final Set<Integer> RESOURCE_SUBACT_IDS = Set.of(
+            26, 14, 15, 16, 17, 74, 125, 6, 62, 82, 84, 72, 111, 94, 75, 41, 45, 54);
+    // Sub-activity IDs that need all three tables combined
+    private static final Set<Integer> COMBINED_SUBACT_IDS = Set.of(
+            70, 134, 135, 136, 137, 138, 139, 140, 141, 117, 118, 119, 120, 121, 122, 123);
+
+    private List<NonTrainingExpenditureRowDto> buildNonTrainingSummaryRows(Long agencyId) {
+        // ── 1. Load activities + sub-activities in ONE query (JOIN FETCH avoids N+1) ──
+        List<NonTrainingActivity> activities = (agencyId == -1)
+                ? nonTrainingActivityRepository.findAllWithSubActivities()
+                : nonTrainingActivityRepository.findByAgencyIdWithSubActivities(agencyId);
+        if (activities.isEmpty()) return Collections.emptyList();
+
+        // ── 2. Build lookup maps & categorise sub-activities by financial data source ──
+        Map<Long, String> agencyNamesMap    = new HashMap<>();
+        Map<Long, String> activityNamesMap  = new HashMap<>();
+        Map<Long, String> subActNamesMap    = new HashMap<>();
+        Map<Long, Long>   subActToActivityId = new HashMap<>();
+
+        Set<Long> expenditureIds = new HashSet<>();  // → non_training_expenditure
+        Set<Long> travelIds      = new HashSet<>();  // → travel_and_transport
+        Set<Long> resourceIds    = new HashSet<>();  // → non_training_resource_expenditure
+        Set<Long> combinedIds    = new HashSet<>();  // → all three tables
+        Set<Long> nseListingIds  = new HashSet<>();  // → listing_on_nse (subAct 76)
+        boolean[] hasCorpusDebt = {false};           // subAct 67 → WeHub call
+
+        for (NonTrainingActivity act : activities) {
+            String agName  = act.getAgency() != null ? act.getAgency().getAgencyName() : "";
+            String actName = act.getActivityName() != null ? act.getActivityName() : "";
+            String actKey  = actName.trim().toLowerCase();
+            boolean isTravelAct    = actKey.equals("travel & transport");
+            boolean isResourceAct  = actKey.equals("contingency fund")
+                    || actKey.equals("hiring of technology platform")
+                    || actKey.startsWith("project team")
+                    || actKey.startsWith("setting up call center");
+
+            if (act.getAgency() != null)
+                agencyNamesMap.put(act.getAgency().getAgencyId(), agName);
+
+            for (NonTrainingSubActivity sa : act.getSubActivities()) {
+                Long saId   = sa.getSubActivityId();
+                int  saInt  = saId.intValue();
+                activityNamesMap.put(saId, actName);
+                subActNamesMap.put(saId, sa.getSubActivityName() != null ? sa.getSubActivityName() : "");
+                subActToActivityId.put(saId, act.getActivityId());
+
+                if (saInt == 67)                              { hasCorpusDebt[0] = true; }
+                else if (saInt == 76)                         { nseListingIds.add(saId); }
+                else if (COMBINED_SUBACT_IDS.contains(saInt)) { combinedIds.add(saId); }
+                else if (RESOURCE_SUBACT_IDS.contains(saInt) || isResourceAct) { resourceIds.add(saId); }
+                else if (isTravelAct)                         { travelIds.add(saId); }
+                else                                          { expenditureIds.add(saId); }
+            }
+        }
+
+        Set<Long> allSubActIds = new HashSet<>();
+        allSubActIds.addAll(expenditureIds); allSubActIds.addAll(travelIds);
+        allSubActIds.addAll(resourceIds);    allSubActIds.addAll(combinedIds);
+        allSubActIds.addAll(nseListingIds);
+        if (hasCorpusDebt[0]) allSubActIds.add(67L);
+
+        // ── 3. Bulk-load targets (1 query) ──
+        Map<Long, Long>   physTargetMap = new HashMap<>();
+        Map<Long, Double> finTargetMap  = new HashMap<>();
+        if (!allSubActIds.isEmpty()) {
+            for (NonTrainingTargets t : nonTrainingTargetRepository
+                    .findByNonTrainingSubActivity_subActivityIdIn(allSubActIds)) {
+                Long saId = t.getNonTrainingSubActivity().getSubActivityId();
+                physTargetMap.merge(saId,
+                        nz(t.getQ1Target()) + nz(t.getQ2Target()) + nz(t.getQ3Target()) + nz(t.getQ4Target()),
+                        Long::sum);
+                finTargetMap.merge(saId,
+                        nz(t.getQ1Budget()) + nz(t.getQ2Budget()) + nz(t.getQ3Budget()) + nz(t.getQ4Budget()),
+                        Double::sum);
+            }
+        }
+
+        // ── 4. Bulk-load physical achievements (1 query) ──
+        Map<Long, Long> physAchievementMap = new HashMap<>(); // key = activityId*10^9 + subActId (unique pair)
+        Set<Long> activityIds = new HashSet<>();
+        activities.forEach(a -> activityIds.add(a.getActivityId()));
+        for (NonTrainingAchievement ach : nonTrainingAchievementRepository
+                .findByNonTrainingActivity_ActivityIdIn(activityIds)) {
+            if (ach.getNonTrainingSubActivity() == null) continue;
+            Long saId = ach.getNonTrainingSubActivity().getSubActivityId();
+            long val  = 0L;
+            try { val = Long.parseLong(ach.getPhysicalTargetAchievement() != null
+                    ? ach.getPhysicalTargetAchievement().trim() : "0"); } catch (Exception ignored) {}
+            physAchievementMap.put(pairKey(ach.getNonTrainingActivity().getActivityId(), saId), val);
+        }
+
+        // ── 5. Bulk-load financial data ──
+        // approved[0], rejected[1], needClar[2] per subActivityId
+        Map<Long, double[]> finData = new HashMap<>();
+
+        // 5a. NonTrainingExpenditure for expenditure + combined
+        Set<Long> expQueryIds = new HashSet<>(expenditureIds); expQueryIds.addAll(combinedIds);
+        if (!expQueryIds.isEmpty())
+            applyStatusRows(nonTrainingExpenditureRepository.sumBySubActivityIdsGroupedByStatus(expQueryIds), finData);
+
+        // 5b. TravelAndTransport for travel + combined
+        Set<Long> travQueryIds = new HashSet<>(travelIds); travQueryIds.addAll(combinedIds);
+        if (!travQueryIds.isEmpty())
+            applyStatusRows(travelAndTransportRepository.sumBySubActivityIdsGroupedByStatus(travQueryIds), finData);
+
+        // 5c. Resource expenditures for resource + combined
+        Set<Long> resQueryIds = new HashSet<>(resourceIds); resQueryIds.addAll(combinedIds);
+        if (!resQueryIds.isEmpty())
+            applyStatusRows(nonTrainingResourcesRepository
+                    .sumResourceExpendituresBySubActivityIdsGroupedByStatus(resQueryIds), finData);
+
+        // 5d. ListingOnNSE (subAct 76) — approved-only, one call
+        if (!nseListingIds.isEmpty()) {
+            for (Long nseSaId : nseListingIds) {
+                double nseSum = listingOnNSERepository.findByNonTrainingSubActivity_SubActivityId(nseSaId)
+                        .map(l -> l.stream().mapToDouble(r -> r.getAmountOfLoanProvided() != null ? r.getAmountOfLoanProvided() : 0.0).sum())
+                        .orElse(0.0);
+                finData.computeIfAbsent(nseSaId, k -> new double[3])[0] += nseSum;
+            }
+        }
+
+        // 5e. Corpus debt financing (subAct 67) — WeHub external call, once with timeout
+        if (hasCorpusDebt[0]) {
+            double corpusApproved = 0.0;
+            try {
+                List<com.metaverse.workflow.nontrainingExpenditures.Dto.CorpusDebitFinancing> corpusList =
+                        java.util.concurrent.CompletableFuture
+                                .supplyAsync(() -> service.corpusDebitFinancing())
+                                .get(10, java.util.concurrent.TimeUnit.SECONDS);
+                if (corpusList != null)
+                    corpusApproved = corpusList.stream()
+                            .mapToDouble(r -> r.getTotalDisbursedAmount() != null ? r.getTotalDisbursedAmount() : 0.0).sum();
+            } catch (Exception e) {
+                // External call timed out or failed — return 0 for corpus debit in summary
+            }
+            finData.computeIfAbsent(67L, k -> new double[3])[0] += corpusApproved;
+        }
+
+        // ── 6. Build result rows ──
+        List<NonTrainingExpenditureRowDto> rows = new ArrayList<>();
+        for (NonTrainingActivity act : activities) {
+            String agName = act.getAgency() != null ? act.getAgency().getAgencyName() : "";
+            for (NonTrainingSubActivity sa : act.getSubActivities()) {
+                Long saId   = sa.getSubActivityId();
+                long actKey = pairKey(act.getActivityId(), saId);
+                double[] fin = finData.getOrDefault(saId, new double[3]);
+                rows.add(NonTrainingExpenditureRowDto.builder()
+                        .agencyName(agName)
+                        .activityName(activityNamesMap.getOrDefault(saId, ""))
+                        .subActivityName(subActNamesMap.getOrDefault(saId, ""))
+                        .physicalTarget(physTargetMap.getOrDefault(saId, 0L))
+                        .physicalAchievement(PhysicalAchievementDto.builder()
+                                .programCount(null)
+                                .participantCount(physAchievementMap.getOrDefault(actKey, 0L))
+                                .build())
+                        .financialTarget(finTargetMap.getOrDefault(saId, 0.0))
+                        .financialAchievement(FinancialAchievementDto.builder()
+                                .approved(fin[0])
+                                .rejected(fin[1])
+                                .needClarification(fin[2])
+                                .sumOfAllThree(fin[0] + fin[1] + fin[2])
+                                .build())
+                        .build());
+            }
+        }
+        return rows;
+    }
+
+    /** Accumulates (subActivityId, status, sum) Object[] rows into the finData map. */
+    private void applyStatusRows(List<Object[]> rows, Map<Long, double[]> finData) {
+        for (Object[] row : rows) {
+            Long saId = ((Number) row[0]).longValue();
+            BillRemarksStatus status = (BillRemarksStatus) row[1];
+            double amount = row[2] != null ? ((Number) row[2]).doubleValue() : 0.0;
+            double[] arr = finData.computeIfAbsent(saId, k -> new double[3]);
+            if (status == BillRemarksStatus.APPROVED)           arr[0] += amount;
+            else if (status == BillRemarksStatus.REJECTED)      arr[1] += amount;
+            else                                                 arr[2] += amount;
+        }
+    }
+
+    /** Encodes an (activityId, subActivityId) pair into a single long for use as a map key. */
+    private static long pairKey(long activityId, long subActivityId) {
+        return activityId * 1_000_000L + subActivityId;
+    }
+
+    /**
+     * Returns approved / rejected / needClarification breakdown for a non-training sub-activity.
+     * Mirrors the logic of progressMonitoringSubActivityWiseAchievements() but with 3-way status split.
+     */
+    private FinancialAchievementDto getNonTrainingFinancialAchievementDto(Long subActivityId, NonTrainingActivity activity) {
+        double approved = 0.0, rejected = 0.0, needClar = 0.0;
+
+        String activityKey = activity.getActivityName().trim().toLowerCase();
+        int subActInt = subActivityId.intValue();
+
+        switch (subActInt) {
+            // ---- Corpus: Debt Financing (WeHub external service, treat all as approved) ----
+            case 67 -> {
+                List<com.metaverse.workflow.nontrainingExpenditures.Dto.CorpusDebitFinancing> list = service.corpusDebitFinancing();
+                approved = list.stream().mapToDouble(r -> r.getTotalDisbursedAmount()).sum();
+            }
+            // ---- Corpus: Listing on NSE ----
+            case 76 -> {
+                listingOnNSERepository.findByNonTrainingSubActivity_SubActivityId(subActivityId)
+                        .ifPresent(l -> {});
+                approved = listingOnNSERepository.findByNonTrainingSubActivity_SubActivityId(subActivityId)
+                        .map(l -> l.stream().mapToDouble(r -> r.getAmountOfLoanProvided()).sum())
+                        .orElse(0.0);
+            }
+            // ---- Resource-based sub-activities ----
+            case 26, 14, 15, 16, 17, 74, 125, 6, 62, 82, 84, 72, 111, 94, 75, 41, 45, 54 -> {
+                List<NonTrainingResource> resources =
+                        nonTrainingResourcesRepository.findByNonTrainingSubActivity_subActivityId(subActivityId);
+                if (resources != null) {
+                    for (NonTrainingResource r : resources) {
+                        if (r.getNonTrainingResourceExpenditures() == null) continue;
+                        for (NonTrainingResourceExpenditure x : r.getNonTrainingResourceExpenditures()) {
+                            double amt = x.getAmount() != null ? x.getAmount() : 0.0;
+                            if (x.getStatus() == BillRemarksStatus.APPROVED) approved += amt;
+                            else if (x.getStatus() == BillRemarksStatus.REJECTED) rejected += amt;
+                            else needClar += amt;
+                        }
+                    }
+                }
+            }
+            // ---- Resource-based via activity name (Staff, Contingency Fund, etc.) that
+            //      aren't caught by the subActivity-id cases above ----
+            default -> {
+                boolean handledByActivity = false;
+
+                if (activityKey.equals("contingency fund")
+                        || activityKey.equals("hiring of technology platform")
+                        || activityKey.startsWith("project team")
+                        || activityKey.startsWith("setting up call center")) {
+                    List<NonTrainingResource> resources =
+                            nonTrainingResourcesRepository.findByNonTrainingSubActivity_subActivityId(subActivityId);
+                    if (resources != null && !resources.isEmpty()) {
+                        handledByActivity = true;
+                        for (NonTrainingResource r : resources) {
+                            if (r.getNonTrainingResourceExpenditures() == null) continue;
+                            for (NonTrainingResourceExpenditure x : r.getNonTrainingResourceExpenditures()) {
+                                double amt = x.getAmount() != null ? x.getAmount() : 0.0;
+                                if (x.getStatus() == BillRemarksStatus.APPROVED) approved += amt;
+                                else if (x.getStatus() == BillRemarksStatus.REJECTED) rejected += amt;
+                                else needClar += amt;
+                            }
+                        }
+                    }
+                } else if (activityKey.equals("travel & transport")) {
+                    handledByActivity = true;
+                    List<TravelAndTransport> travels =
+                            travelAndTransportRepository.findByNonTrainingSubActivity_SubActivityId(subActivityId);
+                    for (TravelAndTransport t : travels) {
+                        double amt = t.getAmount() != null ? t.getAmount() : 0.0;
+                        if (t.getStatus() == BillRemarksStatus.APPROVED) approved += amt;
+                        else if (t.getStatus() == BillRemarksStatus.REJECTED) rejected += amt;
+                        else needClar += amt;
+                    }
+                }
+
+                if (!handledByActivity) {
+                    // Fall through to NonTrainingExpenditure (default for most sub-activities)
+                    List<NonTrainingExpenditure> expList =
+                            nonTrainingExpenditureRepository.findByNonTrainingSubActivity_SubActivityId(subActivityId)
+                                    .orElse(Collections.emptyList());
+                    for (NonTrainingExpenditure e : expList) {
+                        double amt = e.getExpenditureAmount() != null ? e.getExpenditureAmount() : 0.0;
+                        if (e.getStatus() == BillRemarksStatus.APPROVED) approved += amt;
+                        else if (e.getStatus() == BillRemarksStatus.REJECTED) rejected += amt;
+                        else needClar += amt;
+                    }
+                }
+            }
+        }
+
+        // For the combined sub-activities (travel + expenditure + resource) override above
+        if (isCombinedSubActivity(subActInt)) {
+            approved = 0.0; rejected = 0.0; needClar = 0.0;
+
+            List<TravelAndTransport> travels =
+                    travelAndTransportRepository.findByNonTrainingSubActivity_SubActivityId(subActivityId);
+            for (TravelAndTransport t : travels) {
+                double amt = t.getAmount() != null ? t.getAmount() : 0.0;
+                if (t.getStatus() == BillRemarksStatus.APPROVED) approved += amt;
+                else if (t.getStatus() == BillRemarksStatus.REJECTED) rejected += amt;
+                else needClar += amt;
+            }
+
+            List<NonTrainingExpenditure> expList =
+                    nonTrainingExpenditureRepository.findByNonTrainingSubActivity_SubActivityId(subActivityId)
+                            .orElse(Collections.emptyList());
+            for (NonTrainingExpenditure e : expList) {
+                double amt = e.getExpenditureAmount() != null ? e.getExpenditureAmount() : 0.0;
+                if (e.getStatus() == BillRemarksStatus.APPROVED) approved += amt;
+                else if (e.getStatus() == BillRemarksStatus.REJECTED) rejected += amt;
+                else needClar += amt;
+            }
+
+            List<NonTrainingResource> resources =
+                    nonTrainingResourcesRepository.findByNonTrainingSubActivity_subActivityId(subActivityId);
+            if (resources != null) {
+                for (NonTrainingResource r : resources) {
+                    if (r.getNonTrainingResourceExpenditures() == null) continue;
+                    for (NonTrainingResourceExpenditure x : r.getNonTrainingResourceExpenditures()) {
+                        double amt = x.getAmount() != null ? x.getAmount() : 0.0;
+                        if (x.getStatus() == BillRemarksStatus.APPROVED) approved += amt;
+                        else if (x.getStatus() == BillRemarksStatus.REJECTED) rejected += amt;
+                        else needClar += amt;
+                    }
+                }
+            }
+        }
+
+        return FinancialAchievementDto.builder()
+                .approved(approved)
+                .rejected(rejected)
+                .needClarification(needClar)
+                .sumOfAllThree(approved + rejected + needClar)
+                .build();
+    }
+
+    private static boolean isCombinedSubActivity(int subActId) {
+        return switch (subActId) {
+            case 70, 134, 135, 136, 137, 138, 139, 140, 141,
+                 117, 118, 119, 120, 121, 122, 123 -> true;
+            default -> false;
+        };
+    }
+
     private static Set<Integer> getQuartersBetween(Date from, Date to) {
         Calendar cal = Calendar.getInstance();
         Set<Integer> quarters = new HashSet<>();

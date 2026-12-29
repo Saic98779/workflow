@@ -9,6 +9,7 @@ import org.springframework.data.repository.query.Param;
 import java.util.Date;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 public interface NonTrainingExpenditureRepository extends JpaRepository<NonTrainingExpenditure,Long> {
 
@@ -44,7 +45,11 @@ public interface NonTrainingExpenditureRepository extends JpaRepository<NonTrain
             @Param("endDate") Date endDate
     );
 
-
+    @Query("SELECT e.nonTrainingSubActivity.subActivityId, e.status, SUM(e.expenditureAmount) " +
+           "FROM NonTrainingExpenditure e " +
+           "WHERE e.nonTrainingSubActivity.subActivityId IN :subActivityIds " +
+           "GROUP BY e.nonTrainingSubActivity.subActivityId, e.status")
+    List<Object[]> sumBySubActivityIdsGroupedByStatus(@Param("subActivityIds") Set<Long> subActivityIds);
 
 
 

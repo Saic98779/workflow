@@ -10,6 +10,7 @@ import org.springframework.stereotype.Repository;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 @Repository
 public interface NonTrainingTargetRepository extends JpaRepository<NonTrainingTargets, Long> {
@@ -32,5 +33,7 @@ public interface NonTrainingTargetRepository extends JpaRepository<NonTrainingTa
     List<NonTrainingTargets> findByNonTrainingSubActivity_SubActivityId(Long subActivityId);
 
     Optional<NonTrainingTargets> findByNonTrainingSubActivityAndFinancialYear(NonTrainingSubActivity subActivity, String financialYear);
+
+    List<NonTrainingTargets> findByNonTrainingSubActivity_subActivityIdIn(Set<Long> subActivityIds);
 }
 

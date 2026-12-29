@@ -49,4 +49,16 @@ public interface ProgramExpenditureRepository extends JpaRepository<ProgramExpen
     List<ProgramExpenditure> findBySubActivity_SubActivityIdAndAgency_AgencyId(Long subActivityListIDs,Long agencyId);
 
     List<ProgramExpenditure> findByStatusAndProgram_StatusAndAgency_AgencyId(BillRemarksStatus status, String programExpenditureUpdated, long agencyId);
+
+    @Query("SELECT p.subActivity.subActivityId, p.status, SUM(p.cost) " +
+           "FROM ProgramExpenditure p " +
+           "WHERE p.subActivity.subActivityId IN :subActivityIds " +
+           "GROUP BY p.subActivity.subActivityId, p.status")
+    List<Object[]> sumBySubActivityIdsGroupedByStatus(@Param("subActivityIds") Set<Long> subActivityIds);
+
+    @Query("SELECT p.subActivity.subActivityId, p.status, SUM(p.cost) " +
+           "FROM ProgramExpenditure p " +
+           "WHERE p.subActivity.subActivityId IN :subActivityIds AND p.agency.agencyId = :agencyId " +
+           "GROUP BY p.subActivity.subActivityId, p.status")
+    List<Object[]> sumBySubActivityIdsAndAgencyGroupedByStatus(@Param("subActivityIds") Set<Long> subActivityIds, @Param("agencyId") Long agencyId);
 }
