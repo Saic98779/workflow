@@ -4,9 +4,8 @@ import com.metaverse.workflow.activitylog.ActivityLogService;
 import com.metaverse.workflow.common.response.WorkflowResponse;
 import com.metaverse.workflow.exceptions.DataException;
 import com.metaverse.workflow.model.NonTrainingAchievement;
-import com.metaverse.workflow.nontraining.dto.NonTrainingActivityDto;
-import com.metaverse.workflow.nontraining.dto.PhysicalFinancialDto;
-import com.metaverse.workflow.nontraining.dto.TrainingProgramDto;
+import com.metaverse.workflow.nontraining.dto.*;
+
 import com.metaverse.workflow.nontraining.service.NonTrainingAchievementService;
 import com.metaverse.workflow.nontraining.service.NonTrainingActivityService;
 import com.metaverse.workflow.nontraining.service.ProgressMonitoringService;
@@ -124,5 +123,22 @@ public class ProgressMonitoringController {
                     .body(new WorkflowResponse(404, "Activity not present", "", 0, 0));
         }
         return ResponseEntity.ok(allActivitiesByAgency);
+    }
+
+    /**
+     * GET /progress/monitoring/expenditure-summary?agencyId=5
+     * GET /progress/monitoring/expenditure-summary?agencyId=-1  (all agencies)
+     *
+     * Returns consolidated Training + Non-Training expenditure summary with:
+     * - totalTarget  (physicalTarget, financialTarget)
+     * - totalAchievement (physicalAchievement, financialAchievement)
+     * - trainingExpenditure  (agency/activity/subActivity rows)
+     * - nonTrainingExpenditure (agency/activity/subActivity rows)
+     */
+    @GetMapping("/expenditure-summary")
+    public ResponseEntity<WorkflowResponse> getExpenditureSummary(
+            @RequestParam Long agencyId) {
+        ExpenditureSummaryResponse summary = progressMonitoringService.getExpenditureSummary(agencyId);
+        return ResponseEntity.ok(WorkflowResponse.success("Expenditure summary fetched successfully", summary));
     }
 }

@@ -8,6 +8,7 @@ import org.springframework.data.repository.query.Param;
 import java.time.LocalDate;
 import java.util.Date;
 import java.util.List;
+import java.util.Set;
 
 public interface TravelAndTransportRepository extends JpaRepository<TravelAndTransport, Long> {
     List<TravelAndTransport> findByNonTrainingSubActivity_SubActivityId(Long subActivityId);
@@ -46,5 +47,9 @@ public interface TravelAndTransportRepository extends JpaRepository<TravelAndTra
             @Param("endDate") LocalDate endDate
     );
 
-
+    @Query("SELECT t.nonTrainingSubActivity.subActivityId, t.status, SUM(t.amount) " +
+           "FROM TravelAndTransport t " +
+           "WHERE t.nonTrainingSubActivity.subActivityId IN :subActivityIds " +
+           "GROUP BY t.nonTrainingSubActivity.subActivityId, t.status")
+    List<Object[]> sumBySubActivityIdsGroupedByStatus(@Param("subActivityIds") Set<Long> subActivityIds);
 }

@@ -8,6 +8,7 @@ import org.springframework.stereotype.Repository;
 
 import java.util.Date;
 import java.util.List;
+import java.util.Set;
 
 
 @Repository
@@ -55,6 +56,11 @@ public interface NonTrainingResourceRepository extends JpaRepository<NonTraining
             @Param("endDate") Date endDate
     );
 
-
+    @Query("SELECT ntr.nonTrainingSubActivity.subActivityId, nre.status, SUM(nre.amount) " +
+           "FROM NonTrainingResourceExpenditure nre " +
+           "JOIN nre.nonTrainingResource ntr " +
+           "WHERE ntr.nonTrainingSubActivity.subActivityId IN :subActivityIds " +
+           "GROUP BY ntr.nonTrainingSubActivity.subActivityId, nre.status")
+    List<Object[]> sumResourceExpendituresBySubActivityIdsGroupedByStatus(@Param("subActivityIds") Set<Long> subActivityIds);
 }
 

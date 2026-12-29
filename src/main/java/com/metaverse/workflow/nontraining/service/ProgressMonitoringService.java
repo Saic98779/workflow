@@ -1,5 +1,6 @@
 package com.metaverse.workflow.nontraining.service;
 
+import com.metaverse.workflow.nontraining.dto.ExpenditureSummaryResponse;
 import com.metaverse.workflow.nontraining.dto.NonTrainingProgramDto;
 import com.metaverse.workflow.nontraining.dto.ProgressMonitoringDto;
 import com.metaverse.workflow.nontraining.dto.TrainingProgramDto;
@@ -21,5 +22,7 @@ public interface ProgressMonitoringService {
             Date fromDate,
             Date toDate
     );
+
+    ExpenditureSummaryResponse getExpenditureSummary(Long agencyId);
 
 }
